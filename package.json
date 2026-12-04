@@ -1,0 +1,34 @@
+{
+  "name": "backend-microservicios",
+  "version": "1.0.0",
+  "description": "Proyecto backend desarrollado con Node.js mediante una arquitectura de microservicios.",
+  "main": "index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node src/index.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rudydayanapalacios-wq/backend-microservicios.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/rudydayanapalacios-wq/backend-microservicios/issues"
+  },
+  "homepage": "https://github.com/rudydayanapalacios-wq/backend-microservicios#readme",
+  "dependencies": {
+    "@emailjs/nodejs": "^5.0.2",
+    "bcrypt": "^6.0.0",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "google-auth-library": "^11.3.4",
+    "jsonwebtoken": "^9.0.3",
+    "postgres": "^4.1.1"
+  },
+  "allowScripts": {
+    "bcrypt@6.0.0": true
+  }
+}
