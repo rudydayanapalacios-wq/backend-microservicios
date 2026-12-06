@@ -1,9 +1,15 @@
-const sql = require('../config/database');
-const bcrypt = require('bcrypt');
-const crypto = require('crypto');
-const jwt = require('jsonwebtoken');
-const {enviarCodigo} = require('../services/email.service');
-const clienteGoogle = require('../config/google');
+    const sql = require('../config/database');
+    const bcrypt = require('bcrypt');
+    const crypto = require('crypto');
+    const jwt = require('jsonwebtoken');
+    const {enviarCodigo} = require('../services/email.service');
+    const clienteGoogle = require('../config/google');
+    const clienteFacebook = require('../config/facebook');
+    const authModel = require('../models/auth.model');
+
+
+
+
 
 const iniciarSesionGoogle = async (req, res) => {
     try {
@@ -40,18 +46,32 @@ const iniciarSesionGoogle = async (req, res) => {
         console.error('Error al iniciar sesión con Google:', error);
 
         return res.status(500).json({
-            error: 'No se pudo iniciar la autenticación con Google'
+            error: 'No se pudo iniciar la autenticación con Google',
+            detalles: []
         });
     }
 };
+
+
+
+
+
+
+
 
 const callbackGoogle = async (req, res) => {
     try {
         const { code, state } = req.query;
 
-        if (!code || !state) {
+        if (
+            typeof code !== 'string' ||
+            typeof state !== 'string' ||
+            !code ||
+            !state
+        ) {
             return res.status(400).json({
-                error: 'La autenticación con Google fue cancelada o no se recibió la información necesaria'
+                error: 'La autenticación con Google fue cancelada o no se recibió la información necesaria',
+                detalles: []
             });
         }
 
@@ -61,416 +81,1206 @@ const callbackGoogle = async (req, res) => {
             .update(state)
             .digest('hex');
 
-            // Buscar el estado en la base de datos
-i
+        // Validar el estado y marcarlo como usado
+        const resultadoEstado = await sql`
+            UPDATE authentication.estados_oauth
+            SET usado = true
+            WHERE proveedor = 'google'
+            AND estado_hash = ${estadoHash}
+            AND usado = false
+            AND expira_en > NOW()
+            RETURNING id
+        `;
+
+        if (resultadoEstado.length === 0) {
+            return res.status(400).json({
+                error: 'El estado de autenticación no es válido o ha expirado',
+                detalles: []
+            });
+        }
+
+        // Intercambiar el código por los tokens de Google
+        const { tokens } = await clienteGoogle.getToken(code);
+
+        if (!tokens.id_token) {
+            return res.status(400).json({
+                error: 'Google no proporcionó un token de identificación',
+                detalles: []
+            });
+        }
+
+        // Verificar el token de identificación
+        const ticket = await clienteGoogle.verifyIdToken({
+            idToken: tokens.id_token,
+            audience: process.env.GOOGLE_CLIENT_ID
+        });
+
+        const datosGoogle = ticket.getPayload();
+
+        if (!datosGoogle) {
+            return res.status(400).json({
+                error: 'No se pudieron obtener los datos de Google',
+                detalles: []
+            });
+        }
+
+        // Extraer los datos del usuario
+        const { sub, email, name } = datosGoogle;
+
+        if (!sub || !email || !name) {
+            return res.status(400).json({
+                error: 'Google no proporcionó todos los datos necesarios',
+                detalles: []
+            });
+        }
+
+        if (!datosGoogle.email_verified) {
+            return res.status(400).json({
+                error: 'El correo electrónico de Google no está verificado',
+                detalles: []
+            });
+        }
+
+        const correoGoogle = email.trim().toLowerCase();
+
+        // Generar un código OAuth aleatorio
+        const codigoOAuth = crypto.randomBytes(32).toString('hex');
+
+        // Generar el hash del código
+        const codigoHash = crypto
+            .createHash('sha256')
+            .update(codigoOAuth)
+            .digest('hex');
+
+        // Establecer una duración de 5 minutos
+        const expiraEn = new Date(Date.now() + 5 * 60 * 1000);
+
+        // Ejecutar las operaciones en una transacción
+        await sql.begin(async (tx) => {
+
+            let usuarioId;
+
+            // Buscar si ya existe una cuenta vinculada con Google
+            const proveedorGoogle = await tx`
+                SELECT usuario_id
+                FROM authentication.proveedores_autenticacion
+                WHERE proveedor = 'google'
+                AND identificador_proveedor = ${sub}
+            `;
+
+            if (proveedorGoogle.length > 0) {
+
+                const usuarioGoogle = await tx`
+                    SELECT id, correo, nombre, estado
+                    FROM authentication.usuarios
+                    WHERE id = ${proveedorGoogle[0].usuario_id}
+                `;
+
+                if (usuarioGoogle.length === 0) {
+                    const error = new Error('La cuenta de usuario no existe');
+                    error.status = 401;
+                    throw error;
+                }
+
+                if (!usuarioGoogle[0].estado) {
+                    const error = new Error('La cuenta de usuario está desactivada');
+                    error.status = 403;
+                    throw error;
+                }
+
+                usuarioId = usuarioGoogle[0].id;
+
+            } else {
+
+                // Buscar una cuenta existente por correo
+                const usuarioExistente = await tx`
+                    SELECT id, correo, nombre, correo_verificado, estado
+                    FROM authentication.usuarios
+                    WHERE LOWER(correo) = LOWER(${correoGoogle})
+                `;
+
+                if (usuarioExistente.length > 0) {
+
+                    if (!usuarioExistente[0].estado) {
+                        const error = new Error('La cuenta de usuario está desactivada');
+                        error.status = 403;
+                        throw error;
+                    }
+
+                    usuarioId = usuarioExistente[0].id;
+
+                    // Anular la contraseña si la cuenta no estaba verificada
+                    if (!usuarioExistente[0].correo_verificado) {
+                        await tx`
+                            UPDATE authentication.proveedores_autenticacion
+                            SET password_hash = NULL
+                            WHERE usuario_id = ${usuarioId}
+                            AND proveedor = 'email'
+                        `;
+                    }
+
+                    // Google confirmó que el correo está verificado
+                    await tx`
+                        UPDATE authentication.usuarios
+                        SET correo_verificado = true
+                        WHERE id = ${usuarioId}
+                    `;
+
+                } else {
+
+                    // Crear un usuario nuevo
+                    const nuevoUsuario = await tx`
+                        INSERT INTO authentication.usuarios
+                        (nombre, correo, correo_verificado)
+                        VALUES (${name}, ${correoGoogle}, true)
+                        RETURNING id
+                    `;
+
+                    usuarioId = nuevoUsuario[0].id;
+                }
+
+                // Registrar el proveedor de autenticación
+                await tx`
+                    INSERT INTO authentication.proveedores_autenticacion
+                    (usuario_id, proveedor, identificador_proveedor, password_hash)
+                    VALUES (
+                        ${usuarioId},
+                        'google',
+                        ${sub},
+                        NULL
+                    )
+                    ON CONFLICT DO NOTHING
+                `;
+
+                // Comprobar que Google quedó vinculado al usuario correcto
+                const proveedorRegistrado = await tx`
+                    SELECT usuario_id
+                    FROM authentication.proveedores_autenticacion
+                    WHERE proveedor = 'google'
+                    AND identificador_proveedor = ${sub}
+                `;
+
+                if (
+                    proveedorRegistrado.length === 0 ||
+                    String(proveedorRegistrado[0].usuario_id) !== String(usuarioId)
+                ) {
+                    throw new Error('No fue posible vincular la cuenta de Google');
+                }
+            }
+
+            // Guardar el código OAuth temporal
+            await tx`
+                INSERT INTO authentication.codigos_oauth
+                (usuario_id, codigo_hash, expira_en)
+                VALUES (${usuarioId}, ${codigoHash}, ${expiraEn})
+            `;
+        });
+
+        // Redirigir a la aplicación con el código OAuth
+        return res.redirect(
+            `${process.env.APP_REDIRECT_URL}?codigo=${codigoOAuth}`
+        );
 
     } catch (error) {
         console.error('Error en el callback de Google:', error);
 
+        if (error.status) {
+            return res.status(error.status).json({
+                error: error.message,
+                detalles: []
+            });
+        }
+
         return res.status(500).json({
-            error: 'Error durante la autenticación con Google'
+            error: 'Error durante la autenticación con Google',
+            detalles: []
         });
     }
 };
 
+
+
+
+
+
+
+
+
+// Iniciar autenticación con Facebook
+const iniciarSesionFacebook = async (req, res) => {
+    try {
+        const estado = crypto.randomBytes(32).toString('hex');
+
+        const estadoHash = crypto
+            .createHash('sha256')
+            .update(estado)
+            .digest('hex');
+
+        const expiraEn = new Date(Date.now() + 10 * 60 * 1000);
+
+        await sql`
+            INSERT INTO authentication.estados_oauth
+            (proveedor, estado_hash, expira_en)
+            VALUES ('facebook', ${estadoHash}, ${expiraEn})
+        `;
+
+        const parametros = new URLSearchParams({
+            client_id: clienteFacebook.clientId,
+            redirect_uri: clienteFacebook.redirectUri,
+            state: estado,
+            scope: 'email,public_profile',
+            response_type: 'code'
+        });
+
+        const urlFacebook =
+            `https://www.facebook.com/v27.0/dialog/oauth?${parametros}`;
+
+        return res.redirect(urlFacebook);
+
+    } catch (error) {
+        console.error('Error al iniciar sesión con Facebook:', error);
+
+        return res.status(500).json({
+            error: 'No se pudo iniciar la autenticación con Facebook',
+            detalles: []
+        });
+    }
+};
+
+
+
+
+
+
+// Recibir respuesta de Facebook
+const callbackFacebook = async (req, res) => {
+    try {
+        const { code, state } = req.query;
+
+        if (
+            typeof code !== 'string' ||
+            typeof state !== 'string' ||
+            !code ||
+            !state
+        ) {
+            return res.status(400).json({
+                error: 'No se recibió la información necesaria de Facebook',
+                detalles: []
+            });
+        }
+
+        // Generar hash del estado
+        const estadoHash = crypto
+            .createHash('sha256')
+            .update(state)
+            .digest('hex');
+
+        // Validar y consumir el estado
+        const resultadoEstado = await sql`
+            UPDATE authentication.estados_oauth
+            SET usado = true
+            WHERE proveedor = 'facebook'
+            AND estado_hash = ${estadoHash}
+            AND usado = false
+            AND expira_en > NOW()
+            RETURNING id
+        `;
+
+        if (resultadoEstado.length === 0) {
+            return res.status(400).json({
+                error: 'El estado de Facebook no es válido o ha expirado',
+                detalles: []
+            });
+        }
+
+        // Intercambiar el código por el token de acceso
+        const parametrosToken = new URLSearchParams({
+            client_id: clienteFacebook.clientId,
+            client_secret: clienteFacebook.clientSecret,
+            redirect_uri: clienteFacebook.redirectUri,
+            code: code
+        });
+
+        const respuestaToken = await fetch(
+            `https://graph.facebook.com/v27.0/oauth/access_token?${parametrosToken}`
+        );
+
+        const datosToken = await respuestaToken.json();
+
+        if (!respuestaToken.ok || !datosToken.access_token) {
+            return res.status(400).json({
+                error: 'No se pudo obtener el token de Facebook',
+                detalles: []
+            });
+        }
+
+        // Consultar los datos del usuario en Facebook
+        const parametrosUsuario = new URLSearchParams({
+            fields: 'id,name,email',
+            access_token: datosToken.access_token
+        });
+
+        const respuestaUsuario = await fetch(
+            `https://graph.facebook.com/v27.0/me?${parametrosUsuario}`
+        );
+
+        const datosFacebook = await respuestaUsuario.json();
+
+        if (!respuestaUsuario.ok) {
+            return res.status(400).json({
+                error: 'No se pudieron obtener los datos de Facebook',
+                detalles: []
+            });
+        }
+
+        const { id, name, email } = datosFacebook;
+
+        if (!id || !name || !email) {
+            return res.status(400).json({
+                error: 'Facebook no proporcionó un correo electrónico y los datos necesarios',
+                detalles: []
+            });
+        }
+
+        const correoFacebook = email.trim().toLowerCase();
+
+        // Generar código OAuth temporal
+        const codigoOAuth = crypto.randomBytes(32).toString('hex');
+
+        const codigoHash = crypto
+            .createHash('sha256')
+            .update(codigoOAuth)
+            .digest('hex');
+
+        const expiraEn = new Date(Date.now() + 5 * 60 * 1000);
+
+        // Registrar o vincular el usuario
+        await sql.begin(async (tx) => {
+
+            let usuarioId;
+
+            // Buscar cuenta vinculada con Facebook
+            const proveedorFacebook = await tx`
+                SELECT usuario_id
+                FROM authentication.proveedores_autenticacion
+                WHERE proveedor = 'facebook'
+                AND identificador_proveedor = ${id}
+            `;
+
+            if (proveedorFacebook.length > 0) {
+
+                const usuarioFacebook = await tx`
+                    SELECT id, estado
+                    FROM authentication.usuarios
+                    WHERE id = ${proveedorFacebook[0].usuario_id}
+                `;
+
+                if (usuarioFacebook.length === 0) {
+                    const error = new Error('La cuenta de usuario no existe');
+                    error.status = 401;
+                    throw error;
+                }
+
+                if (!usuarioFacebook[0].estado) {
+                    const error = new Error('La cuenta está desactivada');
+                    error.status = 403;
+                    throw error;
+                }
+
+                usuarioId = usuarioFacebook[0].id;
+
+            } else {
+
+                // Buscar una cuenta existente por correo
+                const usuarioExistente = await tx`
+                    SELECT id, correo_verificado, estado
+                    FROM authentication.usuarios
+                    WHERE LOWER(correo) = LOWER(${correoFacebook})
+                `;
+
+                if (usuarioExistente.length > 0) {
+
+                    if (!usuarioExistente[0].estado) {
+                        const error = new Error('La cuenta está desactivada');
+                        error.status = 403;
+                        throw error;
+                    }
+
+                    usuarioId = usuarioExistente[0].id;
+
+                    // Si el correo no estaba verificado,
+                    // invalidar la contraseña anterior
+                    if (!usuarioExistente[0].correo_verificado) {
+                        await tx`
+                            UPDATE authentication.proveedores_autenticacion
+                            SET password_hash = NULL
+                            WHERE usuario_id = ${usuarioId}
+                            AND proveedor = 'email'
+                        `;
+                    }
+
+                } else {
+
+                    // Crear usuario nuevo
+                    const nuevoUsuario = await tx`
+                        INSERT INTO authentication.usuarios
+                        (nombre, correo, correo_verificado)
+                        VALUES (${name}, ${correoFacebook}, false)
+                        RETURNING id
+                    `;
+
+                    usuarioId = nuevoUsuario[0].id;
+                }
+
+                // Registrar proveedor Facebook
+                await tx`
+                    INSERT INTO authentication.proveedores_autenticacion
+                    (usuario_id, proveedor, identificador_proveedor, password_hash)
+                    VALUES (
+                        ${usuarioId},
+                        'facebook',
+                        ${id},
+                        NULL
+                    )
+                    ON CONFLICT DO NOTHING
+                `;
+
+                // Comprobar que la vinculación fue correcta
+                const proveedorRegistrado = await tx`
+                    SELECT usuario_id
+                    FROM authentication.proveedores_autenticacion
+                    WHERE proveedor = 'facebook'
+                    AND identificador_proveedor = ${id}
+                `;
+
+                if (
+                    proveedorRegistrado.length === 0 ||
+                    String(proveedorRegistrado[0].usuario_id) !== String(usuarioId)
+                ) {
+                    const error = new Error(
+                        'No fue posible vincular la cuenta de Facebook'
+                    );
+
+                    error.status = 409;
+                    throw error;
+                }
+            }
+
+            // Guardar código OAuth temporal
+            await tx`
+                INSERT INTO authentication.codigos_oauth
+                (usuario_id, codigo_hash, expira_en)
+                VALUES (${usuarioId}, ${codigoHash}, ${expiraEn})
+            `;
+        });
+
+        // Redirigir a la aplicación
+        return res.redirect(
+            `${process.env.APP_REDIRECT_URL}?codigo=${codigoOAuth}`
+        );
+
+    } catch (error) {
+        console.error('Error en el callback de Facebook:', error);
+
+        if (error.status) {
+            return res.status(error.status).json({
+                error: error.message,
+                detalles: []
+            });
+        }
+
+        return res.status(500).json({
+            error: 'Error durante la autenticación con Facebook',
+            detalles: []
+        });
+    }
+};
+
+
+
+
+
+
+
+
+// Mostrar el resultado de la autenticación OAuth
+const resultadoOAuth = (req, res) => {
+    const { codigo } = req.query;
+
+    // Validar el formato del código OAuth
+    if (
+        typeof codigo !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(codigo)
+    ) {
+        return res.status(400).json({
+            error: 'El código de autenticación no es válido',
+            detalles: []
+        });
+    }
+
+    return res.status(200).send(`
+        <h2>Autenticación completada</h2>
+        <p>Código de autenticación:</p>
+        <p>${codigo}</p>
+        <p>Utiliza este código para obtener tu JWT.</p>
+    `);
+};
+
+
+
+
+
+
+
+const intercambiarCodigoOAuth = async (req, res) => {
+    try {
+        const { codigo } = req.body;
+
+        // Validar el formato del código OAuth
+        if (
+            typeof codigo !== 'string' ||
+            !/^[a-f0-9]{64}$/.test(codigo)
+        ) {
+            return res.status(400).json({
+                error: 'El código de autenticación no es válido',
+                detalles: []
+            });
+        }
+
+        // Generar el hash del código recibido
+        const codigoHash = crypto
+            .createHash('sha256')
+            .update(codigo)
+            .digest('hex');
+
+        // Validar el código y consultar el usuario en una transacción
+        const usuario = await sql.begin(async (tx) => {
+
+            const resultadoCodigo = await tx`
+                UPDATE authentication.codigos_oauth
+                SET usado = true
+                WHERE codigo_hash = ${codigoHash}
+                AND usado = false
+                AND expira_en > NOW()
+                RETURNING usuario_id
+            `;
+
+            if (resultadoCodigo.length === 0) {
+                return null;
+            }
+
+            const resultadoUsuario = await tx`
+                SELECT id, correo, estado
+                FROM authentication.usuarios
+                WHERE id = ${resultadoCodigo[0].usuario_id}
+            `;
+
+            if (
+                resultadoUsuario.length === 0 ||
+                !resultadoUsuario[0].estado
+            ) {
+                const error = new Error(
+                    'La cuenta de usuario no existe o está desactivada'
+                );
+
+                error.status = 401;
+                throw error;
+            }
+
+            return resultadoUsuario[0];
+        });
+
+        if (!usuario) {
+            return res.status(401).json({
+                error: 'El código OAuth no es válido, ha expirado o ya fue utilizado',
+                detalles: []
+            });
+        }
+
+        // Generar el token JWT
+        const token = jwt.sign(
+            {
+                id: usuario.id,
+                correo: usuario.correo
+            },
+            process.env.JWT_SECRET,
+            {
+                expiresIn: process.env.JWT_EXPIRES_IN || '1h',
+                algorithm: 'HS256'
+            }
+        );
+
+        return res.status(200).json({
+            mensaje: 'Autenticación completada correctamente',
+            token: token,
+            usuario: {
+                id: usuario.id,
+                correo: usuario.correo
+            }
+        });
+
+    } catch (error) {
+        console.error('Error al intercambiar el código OAuth:', error);
+
+        if (error.status) {
+            return res.status(error.status).json({
+                error: error.message,
+                detalles: []
+            });
+        }
+
+        return res.status(500).json({
+            error: 'No se pudo completar la autenticación',
+            detalles: []
+        });
+    }
+};
+
+
+
+
+
+// Probar el funcionamiento de la autenticación
 const prueba = (req, res) => {
-    res.json({
+    return res.status(200).json({
         mensaje: 'El controlador de autenticación funciona correctamente',
         usuario: req.usuario
     });
 };
 
-const perfil = async (req, res) => {  
-    const { id } = req.usuario;
 
-    const usuario = await sql`
-        SELECT id, correo, correo_verificado, estado
-        FROM authentication.usuarios
-        WHERE id = ${id}
-    `;
 
-    if (usuario.length === 0) {
-        return res.status(404).json({
-            error: 'Usuario no encontrado'
+
+
+const perfil = async (req, res) => {
+    try {
+        const { id } = req.usuario;
+
+        // Buscar los datos del usuario mediante el modelo
+        const usuario = await authModel.obtenerPerfil(id);
+
+        if (!usuario) {
+            return res.status(404).json({
+                error: 'Usuario no encontrado',
+                detalles: []
+            });
+        }
+
+        return res.status(200).json({
+            mensaje: 'Perfil del usuario obtenido correctamente',
+            usuario: usuario
+        });
+
+    } catch (error) {
+        console.error('Error al obtener el perfil:', error);
+
+        return res.status(500).json({
+            error: 'No se pudo obtener el perfil del usuario',
+            detalles: []
         });
     }
-
-    return res.status(200).json({
-        mensaje: 'Perfil del usuario obtenido correctamente',
-        usuario: usuario[0]
-    });
-
 };
 
 
-const registrar= async (req,res)=>{
-    const {nombre, correo, password} = req.body;
-    const nombreNormalizado = nombre?.trim();
-    const correoNormalizado = correo?.trim().toLowerCase();
 
 
-    if(!nombre || !correo || !password){
-        return res.status(400).json({
-            error:'El nombre, correo y la contraseña son obligatorios'
-        });
-    }
-
-    if(nombreNormalizado.length > 100){
-        return res.status(400).json({
-            error: 'El nombre no puede superar los 100 caracteres'
-        });
-    }
 
 
-    if(nombreNormalizado.length === 0){
-        return res.status(400).json({
-            error: 'El nombre no puede estar vacío'
-        });
-    }
-
-    const expresionesCorreo=/^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!expresionesCorreo.test(correoNormalizado)) {
-        return res.status(400).json({
-            error:'El formato del correo electrónico no es válido'
-        });
-    }
-    
-    if(password.length < 8){
-        return res.status(400).json({
-            error:'La contraseña debe tener mínimo 8 caracteres' 
-        });
-    }
 
 
-    const expresionPassword = /^(?=.*[A-Z])(?=.*[a-z])(?=.*[0-9])\S+$/;
+const registrar = async (req, res) => {
+    try {
+        const { nombre, correo, password } = req.body;
 
-    if (!expresionPassword.test(password)) {
-        return res.status(400).json({
-            error: 'La contraseña debe contener una mayúscula, una minúscula y un número'
-        });
-    }
+        // Validar que los campos sean obligatorios
+        if (!nombre || !correo || !password) {
+            return res.status(400).json({
+                error: 'El nombre, correo y la contraseña son obligatorios',
+                detalles: []
+            });
+        }
 
-    
-    const usuarioExistente = await sql`
-    SELECT id, correo
-    FROM authentication.usuarios
-    WHERE correo = ${correoNormalizado}
-    `;
-    
-    if (usuarioExistente.length > 0) {
-        return res.status(409).json({
-            error: 'Este correo ya está registrado'
-        });
-    }
+        // Validar los tipos de datos
+        if (
+            typeof nombre !== 'string' ||
+            typeof correo !== 'string' ||
+            typeof password !== 'string'
+        ) {
+            return res.status(400).json({
+                error: 'Los datos recibidos no tienen un formato válido',
+                detalles: []
+            });
+        }
 
-    const codigo = crypto.randomInt(100000,1000000).toString();
-    const codigoHash = await bcrypt.hash(codigo, 10);
-    const expiraEn = new Date(Date.now() + 15 * 60 * 1000); 
+        const nombreNormalizado = nombre.trim();
+        const correoNormalizado = correo.trim().toLowerCase();
 
-    const resultado = await sql.begin(async (sql) => {
+        // Validar el nombre
+        if (nombreNormalizado.length === 0) {
+            return res.status(400).json({
+                error: 'El nombre no puede estar vacío',
+                detalles: []
+            });
+        }
+
+        if (nombreNormalizado.length > 100) {
+            return res.status(400).json({
+                error: 'El nombre no puede superar los 100 caracteres',
+                detalles: []
+            });
+        }
+
+        // Validar el correo
+        const expresionesCorreo = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+        if (!expresionesCorreo.test(correoNormalizado)) {
+            return res.status(400).json({
+                error: 'El formato del correo electrónico no es válido',
+                detalles: []
+            });
+        }
+
+        // Validar la contraseña
+        if (password.length < 8) {
+            return res.status(400).json({
+                error: 'La contraseña debe tener mínimo 8 caracteres',
+                detalles: []
+            });
+        }
+
+        const expresionPassword = /^(?=.*[A-Z])(?=.*[a-z])(?=.*[0-9])\S+$/;
+
+        if (!expresionPassword.test(password)) {
+            return res.status(400).json({
+                error: 'La contraseña debe contener una mayúscula, una minúscula y un número',
+                detalles: []
+            });
+        }
+
+        // Comprobar si el correo ya está registrado
+        const usuarioExistente = await authModel.buscarUsuarioPorCorreo(
+            correoNormalizado
+        );
+
+        if (usuarioExistente) {
+            return res.status(409).json({
+                error: 'Este correo ya está registrado',
+                detalles: []
+            });
+        }
+
+        // Generar el código de verificación
+        const codigo = crypto.randomInt(100000, 1000000).toString();
+
+        const codigoHash = await bcrypt.hash(codigo, 10);
+
+        const expiraEn = new Date(Date.now() + 15 * 60 * 1000);
+
+        // Generar el hash de la contraseña
         const passwordHash = await bcrypt.hash(password, 10);
 
-        const usuarioNuevo = await sql`
-            INSERT INTO authentication.usuarios (nombre, correo)
-            VALUES (${nombreNormalizado}, ${correoNormalizado})
-            RETURNING id, nombre, correo
-        `;
+        // Crear el usuario mediante el modelo
+        const resultado = await authModel.crearUsuario(
+            nombreNormalizado,
+            correoNormalizado,
+            passwordHash,
+            codigoHash,
+            expiraEn
+        );
 
-        
-    await sql`
-        INSERT INTO authentication.proveedores_autenticacion
-        (usuario_id, proveedor, password_hash)
-        VALUES (${usuarioNuevo[0].id}, 'email', ${passwordHash})
-    `;
+        // Enviar el código de verificación
+        try {
+            await enviarCodigo(correoNormalizado, codigo);
+        } catch (error) {
+            console.error('Error al enviar el correo:', error);
 
-    await sql`
-    INSERT INTO authentication.verificaciones_correo
-    (usuario_id, token_hash, expira_en)
-    VALUES (${usuarioNuevo[0].id}, ${codigoHash}, ${expiraEn})
-    `;
+            return res.status(500).json({
+                error: 'El usuario fue registrado, pero no se pudo enviar el código de verificación',
+                detalles: []
+            });
+        }
 
-    return usuarioNuevo[0];
+        return res.status(201).json({
+            mensaje: 'Usuario registrado correctamente',
+            usuario: resultado
+        });
 
-    });
-
-    try {
-        await enviarCodigo(correoNormalizado, codigo);
     } catch (error) {
-        console.error('Error al enviar el correo:', error);
+        console.error('Error al registrar usuario:', error);
+
+        if (error.code === '23505') {
+            return res.status(409).json({
+                error: 'Este correo ya está registrado',
+                detalles: []
+            });
+        }
 
         return res.status(500).json({
-            error: 'El usuario fue registrado, pero no se pudo enviar el código de verificación'
+            error: 'No se pudo completar el registro del usuario',
+            detalles: []
         });
     }
+};
 
 
 
-    res.status(201).json({
-        mensaje: 'Usuario registrado correctamente',
-        usuario: resultado
-    });    
 
-}
+
 
 
 
 
 const verificarCorreo = async (req, res) => {
-    
-    const { correo, codigo } = req.body;
-    const correoNormalizado = correo?.trim().toLowerCase();
+    try {
+        const { correo, codigo } = req.body;
 
-    if(!correo || !codigo) {
-        return res.status(400).json({
-            error: 'El correo y el código son obligatorios'
-        });
-    }
-
-    const usuario = await sql`
-    SELECT id
-    FROM authentication.usuarios
-    WHERE correo = ${correoNormalizado}
-    `;
-
-    if (usuario.length === 0){
-        return res.status(404).json({
-            error: 'No existe un usurio con ese correo'
-        });
-    }
-
-    const verificacion = await sql `
-    SELECT token_hash, expira_en, intentos, usado
-    FROM authentication.verificaciones_correo
-    WHERE usuario_id = ${usuario[0].id}
-    `
-    if (verificacion.length === 0) {
-    return res.status(404).json({
-        error: 'No se encontró un código de verificación'
-    });
-    }
-
-    if(verificacion[0].usado) {
-        return res.status(400).json({
-            error: 'El código de verificación ya ha sido utilizado'
-        });
-    }
-
-    if (verificacion[0].intentos >= 5) {
-    return res.status(400).json({
-        error: 'Has superado el límite de intentos'
-    });
-    }
-
-    if (new Date() > new Date(verificacion[0].expira_en)) {
-        return res.status(400).json({
-            error:'El código de verificación ha vencido'
-        })
-
-    }
-
-    const codigoValido = await bcrypt.compare(
-        codigo,
-        verificacion[0].token_hash
-    )
-
-    if (!codigoValido) {
-
-        await sql`
-            UPDATE authentication.verificaciones_correo
-            SET intentos = intentos + 1
-            WHERE usuario_id = ${usuario[0].id}
-        `;
-
-        return res.status(400).json({
-            error: 'El código de verificación es incorrecto'
-        });
-    }
-
-    await sql`
-    UPDATE authentication.verificaciones_correo
-    SET usado = true
-    WHERE usuario_id = ${usuario[0].id}
-    `;
-
-    await sql`
-    UPDATE authentication.usuarios
-    SET correo_verificado = true
-    WHERE id = ${usuario[0].id}
-    `;
-
-    return res.status(200).json({
-    mensaje: 'Correo verificado correctamente'
-    });
-
-};
-
-const reenviarCodigo = async (req, res) => {
-
-    const { correo } = req.body;
-    const correoNormalizado = correo?.trim().toLowerCase();
-
-    if (!correo) {
-        return res.status(400).json({
-            error: 'El correo es obligatorio'
-        });
-    }
-
-    const usuario = await sql`
-        SELECT id, correo_verificado
-        FROM authentication.usuarios
-        WHERE correo = ${correoNormalizado}
-    `;
-
-    if (usuario.length === 0) {
-        return res.status(404).json({
-            error: 'Usuario no encontrado'
-        });
-    }
-
-    if (usuario[0].correo_verificado) {
-        return res.status(400).json({
-            error: 'El correo ya ha sido verificado'
-        });
-    }
-
-    const ultimoReenvio = await sql`
-        SELECT ultimo_reenvio
-        FROM authentication.verificaciones_correo
-        WHERE usuario_id = ${usuario[0].id}
-    `;
-
-    if (ultimoReenvio[0].ultimo_reenvio) {
-
-    const tiempoTranscurrido = Date.now() - new Date(ultimoReenvio[0].ultimo_reenvio).getTime();
-
-    if (tiempoTranscurrido < 60000) {
-            return res.status(429).json({
-                error: 'Debes esperar 60 segundos antes de solicitar otro código'
+        if (
+            typeof correo !== 'string' ||
+            typeof codigo !== 'string'
+        ) {
+            return res.status(400).json({
+                error: 'El correo y el código deben ser textos válidos',
+                detalles: []
             });
         }
 
-    }
+        const correoNormalizado = correo.trim().toLowerCase();
 
-    const codigo = crypto.randomInt(100000, 1000000).toString();
-    const codigoHash = await bcrypt.hash(codigo, 10);
-    const expiraEn = new Date(Date.now() + 15 * 60 * 1000);
+        if (!correoNormalizado || !codigo) {
+            return res.status(400).json({
+                error: 'El correo y el código son obligatorios',
+                detalles: []
+            });
+        }
 
-    await sql`
-        UPDATE authentication.verificaciones_correo
-        SET token_hash = ${codigoHash},
-            expira_en = ${expiraEn},
-            intentos = 0,
-            usado = false
-            ultimo_reenvio = NOW()
-        WHERE usuario_id = ${usuario[0].id}
-    `;
+        if (!/^\d{6}$/.test(codigo)) {
+            return res.status(400).json({
+                error: 'El código debe contener seis números',
+                detalles: []
+            });
+        }
 
-    try {
-        await enviarCodigo(correoNormalizado, codigo);
+        const resultado = await sql.begin(async (tx) => {
+
+            const usuario = await tx`
+                SELECT id
+                FROM authentication.usuarios
+                WHERE correo = ${correoNormalizado}
+            `;
+
+            if (usuario.length === 0) {
+                return {
+                    error: 'No existe un usuario con ese correo',
+                    status: 404
+                };
+            }
+
+            const verificacion = await tx`
+                SELECT token_hash, expira_en, intentos, usado
+                FROM authentication.verificaciones_correo
+                WHERE usuario_id = ${usuario[0].id}
+                FOR UPDATE
+            `;
+
+            if (verificacion.length === 0) {
+                return {
+                    error: 'No se encontró un código de verificación',
+                    status: 404
+                };
+            }
+
+            if (verificacion[0].usado) {
+                return {
+                    error: 'El código ya ha sido utilizado',
+                    status: 400
+                };
+            }
+
+            if (verificacion[0].intentos >= 5) {
+                return {
+                    error: 'Has superado el límite de intentos',
+                    status: 400
+                };
+            }
+
+            if (new Date() > new Date(verificacion[0].expira_en)) {
+                return {
+                    error: 'El código de verificación ha vencido',
+                    status: 400
+                };
+            }
+
+            const codigoValido = await bcrypt.compare(
+                codigo,
+                verificacion[0].token_hash
+            );
+
+            if (!codigoValido) {
+                await tx`
+                    UPDATE authentication.verificaciones_correo
+                    SET intentos = intentos + 1
+                    WHERE usuario_id = ${usuario[0].id}
+                `;
+
+                return {
+                    error: 'El código de verificación es incorrecto',
+                    status: 400
+                };
+            }
+
+            await tx`
+                UPDATE authentication.verificaciones_correo
+                SET usado = true
+                WHERE usuario_id = ${usuario[0].id}
+            `;
+
+            await tx`
+                UPDATE authentication.usuarios
+                SET correo_verificado = true
+                WHERE id = ${usuario[0].id}
+            `;
+
+            return { correcto: true };
+        });
+
+        if (resultado.error) {
+            return res.status(resultado.status).json({
+                error: resultado.error,
+                detalles: []
+            });
+        }
+
+        return res.status(200).json({
+            mensaje: 'Correo verificado correctamente'
+        });
+
     } catch (error) {
-        console.error('Error al enviar el correo:', error);
+        console.error('Error al verificar el correo:', error);
 
         return res.status(500).json({
-            error: 'No se pudo enviar el nuevo código de verificación'
+            error: 'No se pudo verificar el correo electrónico',
+            detalles: []
         });
     }
-
-    return res.status(200).json({
-        mensaje: 'Se ha enviado un nuevo código de verificación'
-    });
-
 };
 
 
-const login = async ( req, res) => {
-    const { correo, password } = req.body;
-    const correoNormalizado = correo?.trim().toLowerCase();
-
-    if (!correo || !password) {
-        return res.status(400).json({
-            error: 'El correo y la contraseña son obligatorios'
-        });
-    }
-
-    const usuario = await sql`
-        SELECT id, correo, correo_verificado, estado
-        FROM authentication.usuarios
-        WHERE correo = ${correoNormalizado}
-    `;
-
-    if (usuario.length === 0) {
-        return res.status(404).json({
-            error: 'Usuario no encontrado'
-      });
-    }
-
-    if (!usuario[0].correo_verificado) {
-        return res.status(403).json({
-            error: 'Debes verificar tu correo antes de iniciar sesión'
-        });
-    }
-
-    if (!usuario[0].estado) {
-        return res.status(403).json({
-            error: 'Tu cuenta se encuentra desactivada'
-        });
-    }
-
-    const proveedor = await sql`
-        SELECT password_hash
-        FROM authentication.proveedores_autenticacion
-        WHERE usuario_id = ${usuario[0].id}
-        AND proveedor = 'email'
-    `;
-
-    if (proveedor.length === 0) {
-        return res.status(401).json({
-            error: 'Credenciales incorrectas'
-        });
-    }
-
-    const passwordValido = await bcrypt.compare(
-        password,
-        proveedor[0].password_hash
-    );
-
-    if (!passwordValido) {
-        return res.status(401).json({
-            error: 'Credenciales incorrectas'
-        });
-    }
 
 
-    const token = jwt.sign(
-        {
-            id: usuario[0].id,
-            correo: usuario[0].correo
-        },
-        process.env.JWT_SECRET,
-        {
-            expiresIn: '1h'
+
+const reenviarCodigo = async (req, res) => {
+    try {
+        const { correo } = req.body;
+
+        if (typeof correo !== 'string' || !correo.trim()) {
+            return res.status(400).json({
+                error: 'El correo es obligatorio y debe ser válido',
+                detalles: []
+            });
         }
-    );
 
+        const correoNormalizado = correo.trim().toLowerCase();
 
-    return res.status(200).json({
-        mensaje: 'Inicio de sesión exitoso',
-        token: token,
-        usuario: {
-            id: usuario[0].id,
-            correo: usuario[0].correo
+        // Buscar el usuario
+        const usuario = await sql`
+            SELECT id, correo_verificado
+            FROM authentication.usuarios
+            WHERE correo = ${correoNormalizado}
+        `;
+
+        if (usuario.length === 0) {
+            return res.status(404).json({
+                error: 'Usuario no encontrado',
+                detalles: []
+            });
         }
-    });
 
+        if (usuario[0].correo_verificado) {
+            return res.status(400).json({
+                error: 'El correo ya ha sido verificado',
+                detalles: []
+            });
+        }
 
- }
+        // Generar un nuevo código
+        const codigo = crypto.randomInt(100000, 1000000).toString();
 
-module.exports = {
-    prueba,
-    registrar,
-    verificarCorreo,
-    reenviarCodigo,
-    login,
-    perfil,
-    iniciarSesionGoogle
+        const codigoHash = await bcrypt.hash(codigo, 10);
+
+        const expiraEn = new Date(Date.now() + 15 * 60 * 1000);
+
+        // Actualizar el registro de verificación
+        const resultado = await sql`
+            UPDATE authentication.verificaciones_correo
+            SET token_hash = ${codigoHash},
+                expira_en = ${expiraEn},
+                intentos = 0,
+                usado = false,
+                ultimo_reenvio = NOW()
+            WHERE usuario_id = ${usuario[0].id}
+            AND (
+                ultimo_reenvio IS NULL
+                OR ultimo_reenvio <= NOW() - INTERVAL '60 seconds'
+            )
+            RETURNING usuario_id
+        `;
+
+        if (resultado.length === 0) {
+            return res.status(429).json({
+                error: 'Debes esperar 60 segundos antes de solicitar otro código',
+                detalles: []
+            });
+        }
+
+        // Enviar el nuevo código
+        await enviarCodigo(correoNormalizado, codigo);
+
+        return res.status(200).json({
+            mensaje: 'Se ha enviado un nuevo código de verificación'
+        });
+
+    } catch (error) {
+        console.error('Error al reenviar el código:', error);
+
+        return res.status(500).json({
+            error: 'No se pudo enviar el nuevo código de verificación',
+            detalles: []
+        });
+    }
 };
+
+
+
+
+
+
+
+
+
+
+
+const login = async (req, res) => {
+    try {
+        const { correo, password } = req.body;
+
+        if (
+            typeof correo !== 'string' ||
+            typeof password !== 'string'
+        ) {
+            return res.status(400).json({
+                error: 'El correo y la contraseña deben ser válidos',
+                detalles: []
+            });
+        }
+
+        const correoNormalizado = correo.trim().toLowerCase();
+
+        if (!correoNormalizado || !password) {
+            return res.status(400).json({
+                error: 'El correo y la contraseña son obligatorios',
+                detalles: []
+            });
+        }
+
+        // Buscar el usuario mediante el modelo
+        const usuario = await authModel.obtenerUsuarioLogin(
+            correoNormalizado
+        );
+
+        if (!usuario) {
+            return res.status(401).json({
+                error: 'Credenciales incorrectas',
+                detalles: []
+            });
+        }
+
+        if (!usuario.correo_verificado) {
+            return res.status(403).json({
+                error: 'Debes verificar tu correo antes de iniciar sesión',
+                detalles: []
+            });
+        }
+
+        if (!usuario.estado) {
+            return res.status(403).json({
+                error: 'Tu cuenta se encuentra desactivada',
+                detalles: []
+            });
+        }
+
+        // Buscar el proveedor de autenticación mediante el modelo
+        const proveedor = await authModel.obtenerProveedorEmail(
+            usuario.id
+        );
+
+        if (!proveedor || !proveedor.password_hash) {
+            return res.status(401).json({
+                error: 'Credenciales incorrectas',
+                detalles: []
+            });
+        }
+
+        // Comparar la contraseña
+        const passwordValido = await bcrypt.compare(
+            password,
+            proveedor.password_hash
+        );
+
+        if (!passwordValido) {
+            return res.status(401).json({
+                error: 'Credenciales incorrectas',
+                detalles: []
+            });
+        }
+
+        // Generar el token JWT
+        const token = jwt.sign(
+            {
+                id: usuario.id,
+                correo: usuario.correo
+            },
+            process.env.JWT_SECRET,
+            {
+                expiresIn: process.env.JWT_EXPIRES_IN || '1h',
+                algorithm: 'HS256'
+            }
+        );
+
+        return res.status(200).json({
+            mensaje: 'Inicio de sesión exitoso',
+            token: token,
+            usuario: {
+                id: usuario.id,
+                correo: usuario.correo
+            }
+        });
+
+    } catch (error) {
+        console.error('Error al iniciar sesión:', error);
+
+        return res.status(500).json({
+            error: 'No se pudo iniciar sesión',
+            detalles: []
+        });
+    }
+};
+
+
+
+
+
+
+    module.exports = {
+        prueba,
+        registrar,
+        verificarCorreo,
+        reenviarCodigo,
+        login,
+        perfil,
+        iniciarSesionGoogle,
+        callbackGoogle,
+        resultadoOAuth,
+        intercambiarCodigoOAuth,
+        iniciarSesionFacebook,
+        callbackFacebook
+    };  

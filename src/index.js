@@ -1,17 +1,25 @@
 require('dotenv').config();
-const sql = require('./config/database');
-const express = require('express');
-const app = express();
-app.use(express.json());
-const authRoutes = require('./routes/auth.routes');
-app.use('/api/auth',authRoutes);
-const PORT = process.env.PORT || 3001;
 
+const express = require('express');
+const sql = require('./config/database');
+const authRoutes = require('./routes/auth.routes');
+
+const app = express();
+
+// Configuración de Express
+app.use(express.json());
+
+// Rutas del microservicio
+app.use('/api/auth', authRoutes);
+
+// Ruta principal
 app.get('/', (req, res) => {
-    res.send('Microservicio de autenticación funcionando');
+    return res.status(200).send(
+        'Microservicio de autenticación funcionando'
+    );
 });
 
-
+// Comprobar conexión con la base de datos
 app.get('/prueba-db', async (req, res) => {
     try {
         const resultado = await sql`
@@ -20,25 +28,46 @@ app.get('/prueba-db', async (req, res) => {
             WHERE table_schema = 'authentication'
         `;
 
-        res.json({
+        return res.status(200).json({
             mensaje: 'Conexión con PostgreSQL exitosa',
             resultado: resultado
         });
 
     } catch (error) {
-        console.error('Error de conexión:', error.message);
+        console.error('Error de conexión:', error);
 
-        res.status(500).json({
-            error: 'No fue posible conectar con la base de datos'
+        return res.status(500).json({
+            error: 'No fue posible conectar con la base de datos',
+            detalles: []
         });
     }
 });
 
-
-
-
-app.listen(PORT, () => {
-    console.log(`Microservicio de autenticación escuchando en el puerto ${PORT}`);
+// Ruta no encontrada
+app.use((req, res) => {
+    return res.status(404).json({
+        error: 'La ruta solicitada no existe',
+        detalles: []
+    });
 });
 
+// Manejador centralizado de errores
+app.use((error, req, res, next) => {
+    console.error('Error del servidor:', error);
 
+    return res.status(error.status || 500).json({
+        error: error.status
+            ? error.message
+            : 'Error interno del servidor',
+        detalles: []
+    });
+});
+
+// Iniciar servidor
+const PORT = process.env.PORT || 3001;
+
+app.listen(PORT, () => {
+    console.log(
+        `Microservicio de autenticación escuchando en el puerto ${PORT}`
+    );
+});
