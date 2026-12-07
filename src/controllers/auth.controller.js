@@ -6,6 +6,7 @@
     const clienteGoogle = require('../config/google');
     const clienteFacebook = require('../config/facebook');
     const authModel = require('../models/auth.model');
+    const OAuthStrategyFactory = require('../strategies/oauth/OAuthStrategyFactory');
 
 
 
@@ -32,12 +33,14 @@ const iniciarSesionGoogle = async (req, res) => {
             VALUES ('google', ${estadoHash}, ${expiraEn})
         `;
 
-        // Generar la dirección de autenticación de Google
-        const urlGoogle = clienteGoogle.generateAuthUrl({
-            access_type: 'offline',
-            scope: ['openid', 'email', 'profile'],
-            state: estado
-        });
+       // Crear la estrategia de Google
+        const estrategiaGoogle = OAuthStrategyFactory.crearEstrategia(
+            'google',
+            clienteGoogle
+        );
+
+        // Generar la dirección de autenticación
+        const urlGoogle = estrategiaGoogle.generarUrlAutorizacion(estado);
 
         // Redirigir al usuario a Google
         return res.redirect(urlGoogle);
@@ -324,16 +327,14 @@ const iniciarSesionFacebook = async (req, res) => {
             VALUES ('facebook', ${estadoHash}, ${expiraEn})
         `;
 
-        const parametros = new URLSearchParams({
-            client_id: clienteFacebook.clientId,
-            redirect_uri: clienteFacebook.redirectUri,
-            state: estado,
-            scope: 'email,public_profile',
-            response_type: 'code'
-        });
+        // Crear la estrategia de Facebook
+        const estrategiaFacebook = OAuthStrategyFactory.crearEstrategia(
+            'facebook',
+            clienteFacebook
+        );
 
-        const urlFacebook =
-            `https://www.facebook.com/v27.0/dialog/oauth?${parametros}`;
+        // Generar la dirección de autenticación
+        const urlFacebook = estrategiaFacebook.generarUrlAutorizacion(estado);
 
         return res.redirect(urlFacebook);
 
