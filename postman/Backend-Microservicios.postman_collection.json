@@ -1,0 +1,331 @@
+{
+  "info": {
+    "name": "Backend - Gestión de Personal",
+    "description": "Colección de solicitudes para los microservicios de autenticación, gestión de personal y reportes.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{jwt_token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "auth_url",
+      "value": "http://localhost:3001"
+    },
+    {
+      "key": "gestion_url",
+      "value": "http://localhost:3000"
+    },
+    {
+      "key": "reportes_url",
+      "value": "http://localhost:3002"
+    },
+    {
+      "key": "jwt_token",
+      "value": ""
+    },
+    {
+      "key": "usuario_id",
+      "value": "1"
+    },
+    {
+      "key": "telefono_id",
+      "value": "1"
+    },
+    {
+      "key": "red_social_id",
+      "value": "1"
+    }
+  ],
+  "item": [
+    {
+      "name": "01 - Autenticación",
+      "item": [
+        {
+          "name": "Estado del servicio",
+          "request": {
+            "method": "GET",
+            "url": "{{auth_url}}/"
+          }
+        },
+        {
+          "name": "Registrar usuario",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"nombre\": \"Usuario de prueba\",\n  \"correo\": \"usuario@ejemplo.com\",\n  \"password\": \"Contraseña123\"\n}"
+            },
+            "url": "{{auth_url}}/api/auth/registro"
+          }
+        },
+        {
+          "name": "Iniciar sesión",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"correo\": \"usuario@ejemplo.com\",\n  \"password\": \"Contraseña123\"\n}"
+            },
+            "url": "{{auth_url}}/api/auth/login"
+          }
+        },
+        {
+          "name": "Verificar correo",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"correo\": \"usuario@ejemplo.com\",\n  \"codigo\": \"123456\"\n}"
+            },
+            "url": "{{auth_url}}/api/auth/verificar-correo"
+          }
+        },
+        {
+          "name": "Reenviar código",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"correo\": \"usuario@ejemplo.com\"\n}"
+            },
+            "url": "{{auth_url}}/api/auth/reenviar-codigo"
+          }
+        },
+        {
+          "name": "Consultar perfil",
+          "request": {
+            "method": "GET",
+            "url": "{{auth_url}}/api/auth/perfil"
+          }
+        },
+        {
+          "name": "Autenticación Google",
+          "request": {
+            "method": "GET",
+            "url": "{{auth_url}}/api/auth/google"
+          }
+        },
+        {
+          "name": "Autenticación Facebook",
+          "request": {
+            "method": "GET",
+            "url": "{{auth_url}}/api/auth/facebook"
+          }
+        },
+        {
+          "name": "Intercambiar código OAuth por JWT",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"codigo\": \"CODIGO_OAUTH_RECIBIDO\"\n}"
+            },
+            "url": "{{auth_url}}/api/auth/oauth/token"
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 - Gestión de personal",
+      "item": [
+        {
+          "name": "Estado del servicio",
+          "request": {
+            "method": "GET",
+            "url": "{{gestion_url}}/"
+          }
+        },
+        {
+          "name": "Listar personas",
+          "request": {
+            "method": "GET",
+            "url": "{{gestion_url}}/api/gestion/usuarios"
+          }
+        },
+        {
+          "name": "Consultar persona por ID",
+          "request": {
+            "method": "GET",
+            "url": "{{gestion_url}}/api/gestion/usuarios/{{usuario_id}}"
+          }
+        },
+        {
+          "name": "Registrar persona",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"nombre\": \"Nombre de prueba\",\n  \"fecha_nacimiento\": \"2000-01-15\",\n  \"ciudad\": \"Medellín\"\n}"
+            },
+            "url": "{{gestion_url}}/api/gestion/usuarios"
+          }
+        },
+        {
+          "name": "Actualizar persona",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"nombre\": \"Nombre actualizado\",\n  \"fecha_nacimiento\": \"2000-01-15\",\n  \"ciudad\": \"Bogotá\"\n}"
+            },
+            "url": "{{gestion_url}}/api/gestion/usuarios/{{usuario_id}}"
+          }
+        },
+        {
+          "name": "Eliminar persona",
+          "request": {
+            "method": "DELETE",
+            "url": "{{gestion_url}}/api/gestion/usuarios/{{usuario_id}}"
+          }
+        },
+        {
+          "name": "Listar teléfonos",
+          "request": {
+            "method": "GET",
+            "url": "{{gestion_url}}/api/gestion/telefonos"
+          }
+        },
+        {
+          "name": "Registrar teléfono",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"usuario_id\": 1,\n  \"numero\": \"3001234567\",\n  \"tipo\": \"Celular\"\n}"
+            },
+            "url": "{{gestion_url}}/api/gestion/telefonos"
+          }
+        },
+        {
+          "name": "Listar redes sociales",
+          "request": {
+            "method": "GET",
+            "url": "{{gestion_url}}/api/gestion/redes-sociales"
+          }
+        },
+        {
+          "name": "Registrar red social",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"nombre\": \"Instagram\"\n}"
+            },
+            "url": "{{gestion_url}}/api/gestion/redes-sociales"
+          }
+        },
+        {
+          "name": "Listar perfiles sociales",
+          "request": {
+            "method": "GET",
+            "url": "{{gestion_url}}/api/gestion/perfiles-sociales"
+          }
+        },
+        {
+          "name": "Registrar perfil social",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"usuario_id\": 1,\n  \"red_social_id\": 1,\n  \"url\": \"https://www.instagram.com/usuario\"\n}"
+            },
+            "url": "{{gestion_url}}/api/gestion/perfiles-sociales"
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 - Reportes",
+      "item": [
+        {
+          "name": "Estado del servicio",
+          "request": {
+            "method": "GET",
+            "url": "{{reportes_url}}/"
+          }
+        },
+        {
+          "name": "Generar reporte PDF de personas",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/pdf"
+              }
+            ],
+            "url": "{{reportes_url}}/api/reportes/personas"
+          }
+        }
+      ]
+    }
+  ]
+}
