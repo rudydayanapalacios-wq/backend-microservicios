@@ -8,7 +8,13 @@
     const authModel = require('../models/auth.model');
     const OAuthStrategyFactory = require('../strategies/oauth/OAuthStrategyFactory');
 
+    // Redirigir los errores de autenticación OAuth a la aplicación
 
+    const redirigirErrorOAuth = (res, mensaje) => {
+        const url = `${process.env.APP_REDIRECT_URL}?error=${encodeURIComponent(mensaje)}`;
+
+        return res.redirect(url);
+    };
 
 
 

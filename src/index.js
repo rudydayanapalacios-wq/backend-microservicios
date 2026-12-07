@@ -1,10 +1,23 @@
 require('dotenv').config();
 
 const express = require('express');
+const cors = require('cors');
 const sql = require('./config/database');
 const authRoutes = require('./routes/auth.routes');
 
 const app = express();
+
+// Configuración de CORS
+app.use(cors({
+origin: [
+    'http://localhost:8081',
+    'http://192.168.1.6:8081',
+    'http://localhost:8082',
+    'http://192.168.1.6:8082'
+],
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization']
+}));
 
 // Configuración de Express
 app.use(express.json());

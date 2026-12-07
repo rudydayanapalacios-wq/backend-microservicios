@@ -22,6 +22,7 @@
   "dependencies": {
     "@emailjs/nodejs": "^5.0.2",
     "bcrypt": "^6.0.0",
+    "cors": "^2.8.6",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
     "google-auth-library": "^11.3.4",
