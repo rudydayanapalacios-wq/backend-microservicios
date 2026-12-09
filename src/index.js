@@ -7,19 +7,40 @@ const authRoutes = require('./routes/auth.routes');
 
 const app = express();
 
-// Configuración de CORS
-app.use(cors({
-origin: [
+// Origenes permitidos para CORS
+const origenesLocales = [
     'http://localhost:8081',
     'http://192.168.1.6:8081',
     'http://localhost:8082',
     'http://192.168.1.6:8082'
-],
+];
+
+const origenesProduccion = [
+    'https://mirutica.vercel.app'
+];
+
+// Leer origenes adicionales desde Render
+const origenesConfigurados = (process.env.CORS_ORIGINS || '')
+    .split(',')
+    .map(origen => origen.trim())
+    .filter(origen => origen !== '');
+
+const origenesPermitidos = [
+    ...new Set([
+        ...origenesLocales,
+        ...origenesProduccion,
+        ...origenesConfigurados
+    ])
+];
+
+// Configuracion de CORS
+app.use(cors({
+    origin: origenesPermitidos,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization']
 }));
 
-// Configuración de Express
+// Configuracion de Express
 app.use(express.json());
 
 // Rutas del microservicio
@@ -28,11 +49,11 @@ app.use('/api/auth', authRoutes);
 // Ruta principal
 app.get('/', (req, res) => {
     return res.status(200).send(
-        'Microservicio de autenticación funcionando'
+        'Microservicio de autenticacion funcionando'
     );
 });
 
-// Comprobar conexión con la base de datos
+// Comprobar conexion con la base de datos
 app.get('/prueba-db', async (req, res) => {
     try {
         const resultado = await sql`
@@ -42,12 +63,12 @@ app.get('/prueba-db', async (req, res) => {
         `;
 
         return res.status(200).json({
-            mensaje: 'Conexión con PostgreSQL exitosa',
+            mensaje: 'Conexion con PostgreSQL exitosa',
             resultado: resultado
         });
 
     } catch (error) {
-        console.error('Error de conexión:', error);
+        console.error('Error de conexion:', error);
 
         return res.status(500).json({
             error: 'No fue posible conectar con la base de datos',
@@ -81,6 +102,6 @@ const PORT = process.env.PORT || 3001;
 
 app.listen(PORT, () => {
     console.log(
-        `Microservicio de autenticación escuchando en el puerto ${PORT}`
+        `Microservicio de autenticacion escuchando en el puerto ${PORT}`
     );
 });
