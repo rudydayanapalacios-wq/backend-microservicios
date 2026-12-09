@@ -7,7 +7,8 @@ class GoogleStrategy {
         return this.clienteGoogle.generateAuthUrl({
             access_type: 'offline',
             scope: ['openid', 'email', 'profile'],
-            state: estado
+            state: estado,
+            prompt: 'select_account'
         });
     }
 }
