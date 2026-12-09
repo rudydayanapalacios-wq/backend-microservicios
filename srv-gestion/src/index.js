@@ -1,16 +1,37 @@
 require('dotenv').config();
 
 const express = require('express');
+const cors = require('cors');
+
 const sql = require('./config/database');
 const verificarToken = require('./middlewares/auth.middleware');
+
 const usuarioRoutes = require('./routes/usuario.routes');
 const telefonoRoutes = require('./routes/telefono.routes');
 const redSocialRoutes = require('./routes/redSocial.routes');
 const perfilSocialRoutes = require('./routes/perfilSocial.routes');
 
-
-
 const app = express();
+
+// Orígenes permitidos para el frontend
+const origenesPermitidos = (
+    process.env.CORS_ORIGINS || 'http://localhost:8081'
+)
+    .split(',')
+    .map(origen => origen.trim());
+
+app.use(cors({
+    origin: (origin, callback) => {
+        // Permitir aplicaciones que no envían origen, como clientes móviles
+        if (!origin || origenesPermitidos.includes(origin)) {
+            return callback(null, true);
+        }
+
+        return callback(new Error('Origen no permitido por CORS'));
+    },
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization']
+}));
 
 app.use(express.json());
 
