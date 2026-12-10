@@ -10,18 +10,78 @@
 
     // Redirigir los errores de autenticación OAuth a la aplicación
 
-    const redirigirErrorOAuth = (res, mensaje) => {
-        const url = `${process.env.APP_REDIRECT_URL}?error=${encodeURIComponent(mensaje)}`;
+    const obtenerRedirectSolicitado = (req) => {
+        const redirectUrl = req.query.redirect_uri;
 
-        return res.redirect(url);
+        if (redirectUrl === undefined) return null;
+
+        const permitidos = [
+            process.env.APP_REDIRECT_URL,
+            ...(process.env.APP_REDIRECT_URLS || '').split(',')
+        ]
+            .map((url) => url.trim())
+            .filter(Boolean);
+
+        if (
+            typeof redirectUrl !== 'string' ||
+            !permitidos.includes(redirectUrl)
+        ) {
+            const error = new Error('App redirect URL is not allowed');
+            error.status = 400;
+            throw error;
+        }
+
+        return redirectUrl;
+    };
+
+    const crearEstadoOAuth = (redirectUrl) => {
+        const nonce = crypto.randomBytes(32).toString('hex');
+
+        if (!redirectUrl) return nonce;
+
+        const destinoCodificado = Buffer
+            .from(redirectUrl, 'utf8')
+            .toString('base64url');
+
+        return `${nonce}.${destinoCodificado}`;
+    };
+
+    const obtenerRedirectDesdeEstado = (state) => {
+        const separador = state.indexOf('.');
+
+        if (separador === -1) return process.env.APP_REDIRECT_URL;
+
+        const destinoCodificado = state.slice(separador + 1);
+        const redirectUrl = Buffer
+            .from(destinoCodificado, 'base64url')
+            .toString('utf8');
+
+        const permitidos = [
+            process.env.APP_REDIRECT_URL,
+            ...(process.env.APP_REDIRECT_URLS || '').split(',')
+        ]
+            .map((url) => url.trim())
+            .filter(Boolean);
+
+        if (!permitidos.includes(redirectUrl)) {
+            throw new Error('OAuth redirect URL is no longer allowed');
+        }
+
+        return redirectUrl;
+    };
+
+    const crearUrlRetornoOAuth = (state, nombreParametro, valor) => {
+        const url = new URL(obtenerRedirectDesdeEstado(state));
+        url.searchParams.set(nombreParametro, valor);
+        return url.toString();
     };
 
 
 
 const iniciarSesionGoogle = async (req, res) => {
     try {
-        // Generar un estado aleatorio
-        const estado = crypto.randomBytes(32).toString('hex');
+        const redirectSolicitado = obtenerRedirectSolicitado(req);
+        const estado = crearEstadoOAuth(redirectSolicitado);
 
         // Crear el hash del estado
         const estadoHash = crypto
@@ -54,7 +114,7 @@ const iniciarSesionGoogle = async (req, res) => {
     } catch (error) {
         console.error('Error al iniciar sesión con Google:', error);
 
-        return res.status(500).json({
+        return res.status(error.status || 500).json({
             error: 'No se pudo iniciar la autenticación con Google',
             detalles: []
         });
@@ -287,7 +347,7 @@ const callbackGoogle = async (req, res) => {
 
         // Redirigir a la aplicación con el código OAuth
         return res.redirect(
-            `${process.env.APP_REDIRECT_URL}?codigo=${codigoOAuth}`
+            crearUrlRetornoOAuth(state, 'codigo', codigoOAuth)
         );
 
     } catch (error) {
@@ -1290,4 +1350,4 @@ const login = async (req, res) => {
         intercambiarCodigoOAuth,
         iniciarSesionFacebook,
         callbackFacebook
-    };  
+    };
