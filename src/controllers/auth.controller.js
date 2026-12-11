@@ -10,21 +10,23 @@
 
     // Redirigir los errores de autenticación OAuth a la aplicación
 
+    const obtenerRedirectsPermitidos = () => [
+        ...(process.env.APP_REDIRECT_URL || '').split(','),
+        ...(process.env.APP_REDIRECT_URLS || '').split(','),
+        // Deep link fijo de la app Android/iOS (expo.scheme en app.json).
+        'mirutica://oauth'
+    ]
+        .map((url) => url.trim())
+        .filter(Boolean);
+
     const obtenerRedirectSolicitado = (req) => {
         const redirectUrl = req.query.redirect_uri;
 
         if (redirectUrl === undefined) return null;
 
-        const permitidos = [
-            process.env.APP_REDIRECT_URL,
-            ...(process.env.APP_REDIRECT_URLS || '').split(',')
-        ]
-            .map((url) => url.trim())
-            .filter(Boolean);
-
         if (
             typeof redirectUrl !== 'string' ||
-            !permitidos.includes(redirectUrl)
+            !obtenerRedirectsPermitidos().includes(redirectUrl)
         ) {
             const error = new Error('App redirect URL is not allowed');
             error.status = 400;
@@ -56,14 +58,7 @@
             .from(destinoCodificado, 'base64url')
             .toString('utf8');
 
-        const permitidos = [
-            process.env.APP_REDIRECT_URL,
-            ...(process.env.APP_REDIRECT_URLS || '').split(',')
-        ]
-            .map((url) => url.trim())
-            .filter(Boolean);
-
-        if (!permitidos.includes(redirectUrl)) {
+        if (!obtenerRedirectsPermitidos().includes(redirectUrl)) {
             throw new Error('OAuth redirect URL is no longer allowed');
         }
 
@@ -76,11 +71,23 @@
         return url.toString();
     };
 
+    const responderErrorGoogle = (res, redirectUrl, mensaje, status = 400) => {
+        if (obtenerRedirectsPermitidos().includes(redirectUrl)) {
+            const url = new URL(redirectUrl);
+            url.searchParams.set('error', mensaje);
+            return res.redirect(url.toString());
+        }
+
+        return res.status(status).json({ error: mensaje, detalles: [] });
+    };
+
 
 
 const iniciarSesionGoogle = async (req, res) => {
+    let redirectSolicitado = null;
+
     try {
-        const redirectSolicitado = obtenerRedirectSolicitado(req);
+        redirectSolicitado = obtenerRedirectSolicitado(req);
         const estado = crearEstadoOAuth(redirectSolicitado);
 
         // Crear el hash del estado
@@ -114,10 +121,12 @@ const iniciarSesionGoogle = async (req, res) => {
     } catch (error) {
         console.error('Error al iniciar sesión con Google:', error);
 
-        return res.status(error.status || 500).json({
-            error: 'No se pudo iniciar la autenticación con Google',
-            detalles: []
-        });
+        return responderErrorGoogle(
+            res,
+            redirectSolicitado,
+            'No se pudo iniciar la autenticación con Google',
+            error.status || 500
+        );
     }
 };
 
@@ -129,8 +138,10 @@ const iniciarSesionGoogle = async (req, res) => {
 
 
 const callbackGoogle = async (req, res) => {
+    const { state } = req.query;
+
     try {
-        const { code, state } = req.query;
+        const { code } = req.query;
 
         if (
             typeof code !== 'string' ||
@@ -138,10 +149,11 @@ const callbackGoogle = async (req, res) => {
             !code ||
             !state
         ) {
-            return res.status(400).json({
-                error: 'La autenticación con Google fue cancelada o no se recibió la información necesaria',
-                detalles: []
-            });
+            return responderErrorGoogle(
+                res,
+                typeof state === 'string' ? obtenerRedirectDesdeEstado(state) : null,
+                'La autenticación con Google fue cancelada o no se recibió la información necesaria'
+            );
         }
 
         // Generar el hash del estado recibido
@@ -162,20 +174,22 @@ const callbackGoogle = async (req, res) => {
         `;
 
         if (resultadoEstado.length === 0) {
-            return res.status(400).json({
-                error: 'El estado de autenticación no es válido o ha expirado',
-                detalles: []
-            });
+            return responderErrorGoogle(
+                res,
+                obtenerRedirectDesdeEstado(state),
+                'El estado de autenticación no es válido o ha expirado'
+            );
         }
 
         // Intercambiar el código por los tokens de Google
         const { tokens } = await clienteGoogle.getToken(code);
 
         if (!tokens.id_token) {
-            return res.status(400).json({
-                error: 'Google no proporcionó un token de identificación',
-                detalles: []
-            });
+            return responderErrorGoogle(
+                res,
+                obtenerRedirectDesdeEstado(state),
+                'Google no proporcionó un token de identificación'
+            );
         }
 
         // Verificar el token de identificación
@@ -187,27 +201,30 @@ const callbackGoogle = async (req, res) => {
         const datosGoogle = ticket.getPayload();
 
         if (!datosGoogle) {
-            return res.status(400).json({
-                error: 'No se pudieron obtener los datos de Google',
-                detalles: []
-            });
+            return responderErrorGoogle(
+                res,
+                obtenerRedirectDesdeEstado(state),
+                'No se pudieron obtener los datos de Google'
+            );
         }
 
         // Extraer los datos del usuario
         const { sub, email, name } = datosGoogle;
 
         if (!sub || !email || !name) {
-            return res.status(400).json({
-                error: 'Google no proporcionó todos los datos necesarios',
-                detalles: []
-            });
+            return responderErrorGoogle(
+                res,
+                obtenerRedirectDesdeEstado(state),
+                'Google no proporcionó todos los datos necesarios'
+            );
         }
 
         if (!datosGoogle.email_verified) {
-            return res.status(400).json({
-                error: 'El correo electrónico de Google no está verificado',
-                detalles: []
-            });
+            return responderErrorGoogle(
+                res,
+                obtenerRedirectDesdeEstado(state),
+                'El correo electrónico de Google no está verificado'
+            );
         }
 
         const correoGoogle = email.trim().toLowerCase();
@@ -353,17 +370,21 @@ const callbackGoogle = async (req, res) => {
     } catch (error) {
         console.error('Error en el callback de Google:', error);
 
-        if (error.status) {
-            return res.status(error.status).json({
-                error: error.message,
-                detalles: []
-            });
+        let redirectUrl = null;
+        try {
+            redirectUrl = typeof state === 'string'
+                ? obtenerRedirectDesdeEstado(state)
+                : null;
+        } catch {
+            // Si el estado ya no es seguro, mantener el error en el servidor.
         }
 
-        return res.status(500).json({
-            error: 'Error durante la autenticación con Google',
-            detalles: []
-        });
+        return responderErrorGoogle(
+            res,
+            redirectUrl,
+            error.status ? error.message : 'Error durante la autenticación con Google',
+            error.status || 500
+        );
     }
 };
 
