@@ -7,7 +7,18 @@ const {
 // Generar reporte de personas en PDF
 const generarReportePersonas = async (req, res) => {
     try {
-        const token = req.headers.authorization.split(' ')[1];
+        const autorizacion = req.headers.authorization;
+
+        if (!autorizacion?.startsWith('Bearer ') || !autorizacion.slice(7).trim()) {
+            return res.status(401).json({
+                error: 'Token de autenticación requerido',
+                detalles: []
+            });
+        }
+
+        // Gestión valida el token antes de devolver cualquier dato. Reportes
+        // lo reenvía allí para evitar depender de una segunda copia de JWT_SECRET.
+        const token = autorizacion.slice(7).trim();
 
         // Obtener todas las personas activas
         const usuarios = await obtenerUsuarios(token);
