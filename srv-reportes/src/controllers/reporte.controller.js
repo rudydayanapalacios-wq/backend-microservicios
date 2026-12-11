@@ -60,7 +60,8 @@ const generarReportePersonas = async (req, res) => {
         documento.font('Helvetica').fontSize(9);
 
         documento.text(`Fecha y hora: ${new Date().toLocaleString('es-CO')}`);
-        documento.text('Solicitado por: Usuario autenticado');
+        const correoSolicitante = req.usuario?.correo || 'Usuario autenticado';
+        documento.text(`Solicitado por: ${correoSolicitante}`);
         documento.text(`Total de personas activas: ${personas.length}`);
 
         documento.moveDown(1);
