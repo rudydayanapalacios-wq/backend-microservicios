@@ -42,13 +42,11 @@ const generarReportePersonas = async (req, res) => {
             bufferPages: true
         });
 
-        res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader(
-            'Content-Disposition',
-            'attachment; filename=reporte_personas.pdf'
-        );
-
-        documento.pipe(res);
+        const pdfBuffer = await new Promise((resolve, reject) => {
+            const fragmentos = [];
+            documento.on('data', fragmento => fragmentos.push(fragmento));
+            documento.on('end', () => resolve(Buffer.concat(fragmentos)));
+            documento.on('error', reject);
 
         // Título
         documento
@@ -62,7 +60,7 @@ const generarReportePersonas = async (req, res) => {
         documento.font('Helvetica').fontSize(9);
 
         documento.text(`Fecha y hora: ${new Date().toLocaleString('es-CO')}`);
-        documento.text(`Solicitado por: ${req.usuario.correo || 'Usuario autenticado'}`);
+        documento.text('Solicitado por: Usuario autenticado');
         documento.text(`Total de personas activas: ${personas.length}`);
 
         documento.moveDown(1);
@@ -192,6 +190,16 @@ const generarReportePersonas = async (req, res) => {
         }
 
         documento.end();
+        });
+
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader(
+            'Content-Disposition',
+            'attachment; filename=reporte_personas.pdf'
+        );
+        res.setHeader('Content-Length', pdfBuffer.length);
+
+        return res.status(200).send(pdfBuffer);
 
     } catch (error) {
         console.error('Error al generar el reporte:', error);
